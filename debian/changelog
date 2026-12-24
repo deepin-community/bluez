@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix avrcp browsing PDU length validation (P0 security fix): reject browsing PDUs shorter than the length declared in their header with a General Reject (invalid parameter) instead of letting handlers read past the received operands
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 19:31:41 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
