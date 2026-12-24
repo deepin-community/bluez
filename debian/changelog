@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix AVRCP session init when AVCTP connects before SDP service discovery completes (avrcp: defer init until service discovery completes)
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 20:01:55 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
