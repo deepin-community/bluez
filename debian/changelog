@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix gobex crash when the transport cannot take more data (OPP large file push) and unregister the ASHA endpoint when a device is removed, preventing stale D-Bus objects from crashing bluetoothd
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 11:24:37 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
