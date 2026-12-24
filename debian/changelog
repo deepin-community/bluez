@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix use-after-free of a pending AcquireNotify call when the application goes away before replying (external characteristic pending_calls queue; CVE-class GATT server UAF).
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 19:39:33 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/

@@ -1,0 +1,90 @@
+From bd8d30094f534a6f582f74a10594f082ee08b2f4 Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Fri, 18 Dec 2026 12:00:22 +0100
+Subject: [PATCH] gatt-database: Fix use-after-free after AcquireNotify
+
+A pending AcquireNotify call has pending_writes as its owner_queue, but
+it is never in that queue. When the application goes away before it
+replies, chrc_free() doesn't cancel the operation, and its owner_queue
+is used after it is freed.
+bluetoothd built with --enable-asan reports:
+
+  ERROR: AddressSanitizer: heap-use-after-free
+    #0 queue_remove src/shared/queue.c:243
+    #1 pending_op_free src/gatt-database.c:992
+    #2 method_call_reply gdbus/client.c:1078
+  freed by thread T0 here:
+    #0 free
+    #1 chrc_free src/gatt-database.c:492
+
+To reproduce, on the server, in bluetoothctl:
+
+  gatt.register-service 0x1234
+  yes
+  gatt.register-characteristic 0x2a3d read,notify
+  0x01
+  gatt.register-application
+  advertise on
+
+On the server, in a shell, freeze bluetoothctl to leave the call
+pending, as it replies right away:
+
+  pkill -STOP bluetoothctl
+
+On the client, in bluetoothctl:
+
+  connect <server>
+  gatt.select-attribute 2a3d
+  gatt.notify on
+
+On the server, in a shell, make bluetoothctl go away without a reply.
+It is stopped, so only SIGKILL ends it:
+
+  pkill -KILL bluetoothctl
+
+It can't go in pending_writes, acquire_write() takes an operation there
+for an AcquireWrite in progress. Add a queue for the calls that don't
+hold back AcquireWrite.
+
+Fixes: f64f05a5156e ("gatt: Fix Acquire* reply handling")
+Assisted-by: Claude:claude-opus-5-5
+
+diff --git a/src/gatt-database.c b/src/gatt-database.c
+index cbee49d59..e83729564 100644
+--- a/src/gatt-database.c
++++ b/src/gatt-database.c
+@@ -130,6 +130,7 @@ struct external_chrc {
+ 	struct gatt_db_attribute *ccc;
+ 	struct queue *pending_reads;
+ 	struct queue *pending_writes;
++	struct queue *pending_calls;
+ 	unsigned int ntfy_cnt;
+ 	bool prep_authorized;
+ 	bool req_prep_authorization;
+@@ -490,6 +491,7 @@ static void chrc_free(void *data)
+ 
+ 	queue_destroy(chrc->pending_reads, cancel_pending_read);
+ 	queue_destroy(chrc->pending_writes, cancel_pending_write);
++	queue_destroy(chrc->pending_calls, cancel_pending_write);
+ 
+ 	g_free(chrc->path);
+ 
+@@ -1943,6 +1945,7 @@ static struct external_chrc *chrc_create(struct gatt_app *app,
+ 	chrc = new0(struct external_chrc, 1);
+ 	chrc->pending_reads = queue_new();
+ 	chrc->pending_writes = queue_new();
++	chrc->pending_calls = queue_new();
+ 
+ 	chrc->path = g_strdup(path);
+ 	if (!chrc->path)
+@@ -3050,7 +3053,8 @@ static uint8_t ccc_write_cb(struct pending_op *op, void *user_data)
+ 	if (g_dbus_proxy_get_property(chrc->proxy, "NotifyAcquired", &iter)) {
+ 		op->data.iov_base = (void *) chrc;
+ 		op->data.iov_len = sizeof(chrc);
+-		op->owner_queue = chrc->pending_writes;
++		op->owner_queue = chrc->pending_calls;
++		queue_push_tail(chrc->pending_calls, op);
+ 		if (g_dbus_proxy_method_call(chrc->proxy, "AcquireNotify",
+ 						acquire_notify_setup,
+ 						acquire_notify_reply,
+
