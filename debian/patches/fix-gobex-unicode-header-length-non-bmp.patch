@@ -1,0 +1,51 @@
+From ae69261cf08344c3dde2094474dd95d849310082 Mon Sep 17 00:00:00 2001
+From: Andrey Kolesnik <akolesnik@astralinux.ru>
+Date: Wed, 9 Dec 2026 11:33:59 +0000
+Subject: [PATCH] gobex: Fix unicode header length for non-BMP chars
+
+g_obex_header_new_unicode() calculated the encoded header length
+assuming that every character takes two bytes in UTF-16. Characters
+outside the Basic Multilingual Plane, e.g. emoji, are encoded as
+surrogate pairs and take four bytes, so the stored length was too small.
+
+g_obex_header_encode() then compares it with the real encoded length
+and the assertion aborts the process, e.g. when sending a file whose
+name contains an emoji:
+
+  gobex/gobex-header.c:129:g_obex_header_encode: assertion failed
+  (utf16_len + 3 == header->hlen): (27 == 25)
+
+Compute the length with utf8_to_utf16(), the same helper which is used
+when encoding the header, so both values always match.
+
+diff --git a/gobex/gobex-header.c b/gobex/gobex-header.c
+index f368f0e22..565b11ecc 100644
+--- a/gobex/gobex-header.c
++++ b/gobex/gobex-header.c
+@@ -404,6 +404,8 @@ gboolean g_obex_header_get_uint32(GObexHeader *header, guint32 *val)
+ GObexHeader *g_obex_header_new_unicode(guint8 id, const char *str)
+ {
+ 	GObexHeader *header;
++	gunichar2 *utf16;
++	glong utf16_len;
+ 	gsize len;
+ 
+ 	g_obex_debug(G_OBEX_DEBUG_HEADER, "header 0x%02x", G_OBEX_HDR_ENC(id));
+@@ -417,8 +419,15 @@ GObexHeader *g_obex_header_new_unicode(guint8 id, const char *str)
+ 
+ 	len = g_utf8_strlen(str, -1);
+ 
++	/* Characters outside the BMP take two UTF-16 code units, so the
++	 * encoded length has to be computed the same way as on encoding.
++	 * Invalid UTF-8 is rejected later by g_obex_header_encode().
++	 */
++	utf16_len = utf8_to_utf16(&utf16, str);
++	g_free(utf16);
++
+ 	header->vlen = len;
+-	header->hlen = len == 0 ? 3 : 3 + ((len + 1) * 2);
++	header->hlen = 3 + MAX(utf16_len, 0);
+ 	header->v.string = g_strdup(str);
+ 
+ 	g_obex_debug(G_OBEX_DEBUG_HEADER, "%s", header->v.string);
+
