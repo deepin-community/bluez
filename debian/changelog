@@ -1,3 +1,14 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Backport upstream 1a6267bb (shared/att: Add bt_att_chan_ref/unref).
+    A channel is freed as soon as it is disconnected, so its users cannot
+    keep it until they respond to a request. Make bt_att_chan reference
+    counted, set its bt_att to NULL on disconnect, and make sending on or
+    cancelling on a disconnected channel fail instead of crashing.
+    Prerequisite for the gatt-server use-after-free fix.
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 19:39:35 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
