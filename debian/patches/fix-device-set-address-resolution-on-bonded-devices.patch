@@ -1,0 +1,124 @@
+From 66f54eda3fcdefc7753ce3a5d457a9597b9b7f6d Mon Sep 17 00:00:00 2001
+From: Weihong Guan <weihong.guan@gmail.com>
+Date: Tue, 8 Dec 2026 16:26:03 +0000
+Subject: [PATCH] device: Set Address Resolution on bonded devices
+
+adapter_set_device_flags() sets DEVICE_FLAG_ADDRESS_RESOLUTION, with LL
+privacy and CentralAddressResolution on and the device having privacy,
+but only when another flag is being set: on Add Device's completion
+(devices on the auto-connect list), WakeAllowed and PAST. A bonded device
+with an IRK that is never added to the connect list, such as a GATT
+peripheral connected with Device1.Connect, never gets the flag. The
+kernel then keeps its IRK out of the controller's resolving list while
+scanning with the accept list, and once the device moves to a new RPA it
+can no longer be connected.
+
+Set the flag, under the same conditions, when a persistent IRK is stored
+and for the devices loaded from storage. The latter after Load
+Connection Parameters, which frees the kernel's params for devices that
+aren't on the connect list, and the flag with them.
+
+Assisted-by: Claude:claude-opus-5.5
+
+diff --git a/src/adapter.c b/src/adapter.c
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -4751,6 +4751,11 @@ static void probe_devices(void *user_dat
+ 	device_resolved_drivers(device_get_adapter(device), device);
+ }
+ 
++static void set_addr_resolution(void *data, void *user_data)
++{
++	device_set_addr_resolution(data);
++}
++
+ static bool load_bredr_defaults(struct btd_adapter *adapter,
+ 				struct mgmt_tlv_list *list,
+ 				struct btd_br_defaults *defaults)
+@@ -5138,6 +5143,10 @@ free:
+ 	g_slist_free_full(irks, g_free);
+ 	load_conn_params(adapter, params);
+ 	g_slist_free_full(params, g_free);
++	/* After Load Connection Parameters: it frees the kernel's params
++	 * for devices not on the connect list, and the flag with them.
++	 */
++	g_slist_foreach(added_devices, set_addr_resolution, NULL);
+ 
+ 	g_slist_free_full(added_devices, probe_devices);
+ }
+@@ -9090,6 +9099,8 @@ static void new_irk_callback(uint16_t in
+ 	store_irk(adapter, &addr->bdaddr, addr->type, irk->val);
+ 
+ 	btd_device_set_temporary(device, false);
++
++	device_set_addr_resolution(device);
+ }
+ 
+ void btd_adapter_store_conn_param(struct btd_adapter *adapter,
+diff --git a/src/device.c b/src/device.c
+--- a/src/device.c
++++ b/src/device.c
+@@ -1737,7 +1737,7 @@ void device_set_wake_allowed(struct btd_
+ 					set_wake_allowed_complete, device);
+ }
+ 
+-static void set_past_complete(uint8_t status, uint16_t length,
++static void set_flags_complete(uint8_t status, uint16_t length,
+ 					 const void *param, void *user_data)
+ {
+ 	const struct mgmt_rp_set_device_flags *rp = param;
+@@ -1781,12 +1781,42 @@ void device_set_past_support(struct btd_
+ 		flags &= ~DEVICE_FLAG_PAST;
+ 
+ 	err = adapter_set_device_flags(device->adapter, device, flags,
+-					set_past_complete, device);
++					set_flags_complete, device);
+ 
+ 	if (err)
+ 		error("Failed to set past support: %s", strerror(-err));
+ }
+ 
++/* Set Address Resolution on a device with privacy, as
++ * adapter_set_device_flags() does when another flag is set: a device that
++ * is never added to the connect list would otherwise not get it, and the
++ * kernel then keeps its IRK out of the resolving list.
++ */
++void device_set_addr_resolution(struct btd_device *device)
++{
++	uint32_t flags;
++	int err;
++
++	if (!device || device->bdaddr_type == BDADDR_BREDR)
++		return;
++
++	if (!btd_adapter_has_settings(device->adapter,
++					MGMT_SETTING_LL_PRIVACY) ||
++			!btd_opts.defaults.le.addr_resolution ||
++			!device_get_privacy(device))
++		return;
++
++	flags = device->current_flags | device->pending_flags;
++	if (flags & DEVICE_FLAG_ADDRESS_RESOLUTION)
++		return;
++
++	err = adapter_set_device_flags(device->adapter, device,
++					flags | DEVICE_FLAG_ADDRESS_RESOLUTION,
++					set_flags_complete, device);
++	if (err)
++		error("Failed to set address resolution: %s", strerror(-err));
++}
++
+ static gboolean
+ dev_property_get_wake_allowed(const GDBusPropertyTable *property,
+ 			     DBusMessageIter *iter, void *data)
+diff --git a/src/device.h b/src/device.h
+--- a/src/device.h
++++ b/src/device.h
+@@ -160,6 +160,7 @@ void device_set_wake_allowed(struct btd_
+ 			     guint32 id);
+ 
+ void device_set_past_support(struct btd_device *device, bool value);
++void device_set_addr_resolution(struct btd_device *device);
+ 
+ void device_set_refresh_discovery(struct btd_device *dev, bool refresh);
+ 

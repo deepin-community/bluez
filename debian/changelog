@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Set DEVICE_FLAG_ADDRESS_RESOLUTION on bonded devices with an IRK that never enter the auto-connect list, so the kernel keeps the IRK in the controller resolving list
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 20:14:55 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
