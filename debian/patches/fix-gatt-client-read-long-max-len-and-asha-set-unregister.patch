@@ -1,0 +1,222 @@
+From 0dcff0e5348b494b1abeb8e2d58d8a19b269388c Mon Sep 17 00:00:00 2001
+From: Sebastian <seb.witt@googlemail.com>
+Date: Thu, 3 Dec 2026 16:34:03 +0100
+Subject: [PATCH] shared/gatt-client: Add
+ bt_gatt_client_read_long_value_max_len
+
+Long reads are truncated to BT_ATT_MAX_VALUE_LEN (512 octets), the
+maximum length of an attribute value. Some non-compliant peripherals
+expose longer values that other stacks read in full, so add a variant of
+bt_gatt_client_read_long_value that lets the caller pick the maximum
+length to accept.
+
+bt_gatt_client_read_long_value keeps truncating to BT_ATT_MAX_VALUE_LEN.
+
+Reads starting beyond the maximum length are refused, as the length of
+the data appended to the value would otherwise underflow in
+append_chunk, which also applies to bt_gatt_client_read_long_value.
+
+diff --git a/src/shared/gatt-client.c b/src/shared/gatt-client.c
+--- a/src/shared/gatt-client.c
++++ b/src/shared/gatt-client.c
+@@ -2829,6 +2829,7 @@ struct read_long_op {
+ 	int ref_count;
+ 	uint16_t value_handle;
+ 	uint16_t offset;
++	uint16_t max_len;
+ 	struct iovec iov;
+ 	bt_gatt_client_read_callback_t callback;
+ 	void *user_data;
+@@ -2852,8 +2853,8 @@ static bool append_chunk(struct read_lon
+ 	void *buf;
+ 
+ 	/* Truncate if the data would exceed maximum length */
+-	if (op->offset + len > BT_ATT_MAX_VALUE_LEN)
+-		len = BT_ATT_MAX_VALUE_LEN - op->offset;
++	if (op->offset + len > op->max_len)
++		len = op->max_len - op->offset;
+ 
+ 	buf = realloc(op->iov.iov_base, op->iov.iov_len + len);
+ 	if (!buf)
+@@ -2898,7 +2899,7 @@ static void read_long_cb(uint8_t opcode,
+ 		goto done;
+ 	}
+ 
+-	if (op->offset >= BT_ATT_MAX_VALUE_LEN)
++	if (op->offset >= op->max_len)
+ 		goto success;
+ 
+ 	if (length >= bt_att_get_mtu(op->client->att) - 1) {
+@@ -2931,8 +2932,9 @@ done:
+ 						op->iov.iov_len, op->user_data);
+ }
+ 
+-unsigned int bt_gatt_client_read_long_value(struct bt_gatt_client *client,
++static unsigned int read_long_value(struct bt_gatt_client *client,
+ 					uint16_t value_handle, uint16_t offset,
++					uint16_t max_len,
+ 					bt_gatt_client_read_callback_t callback,
+ 					void *user_data,
+ 					bt_gatt_client_destroy_func_t destroy)
+@@ -2946,6 +2948,12 @@ unsigned int bt_gatt_client_read_long_va
+ 	if (!client)
+ 		return 0;
+ 
++	/* Reading can't start beyond the maximum length of the value, the
++	 * length of the data appended to it would otherwise underflow.
++	 */
++	if (offset > max_len)
++		return 0;
++
+ 	op = new0(struct read_long_op, 1);
+ 
+ 	req = request_create(client);
+@@ -2957,6 +2965,7 @@ unsigned int bt_gatt_client_read_long_va
+ 	op->client = client;
+ 	op->value_handle = value_handle;
+ 	op->offset = offset;
++	op->max_len = max_len;
+ 	op->callback = callback;
+ 	op->user_data = user_data;
+ 	op->destroy = destroy;
+@@ -3000,6 +3009,35 @@ unsigned int bt_gatt_client_read_long_va
+ 	return req->id;
+ }
+ 
++unsigned int bt_gatt_client_read_long_value(struct bt_gatt_client *client,
++					uint16_t value_handle, uint16_t offset,
++					bt_gatt_client_read_callback_t callback,
++					void *user_data,
++					bt_gatt_client_destroy_func_t destroy)
++{
++	return read_long_value(client, value_handle, offset,
++					BT_ATT_MAX_VALUE_LEN, callback,
++					user_data, destroy);
++}
++
++/*
++ * Same as bt_gatt_client_read_long_value but allows the caller to accept
++ * values longer than the 512 octets permitted by the specification
++ * (Core v5.4, Vol 3, Part F, Section 3.2.9), as sent by some non-compliant
++ * peripherals. Reading stops once max_len octets have been received.
++ */
++unsigned int bt_gatt_client_read_long_value_max_len(
++					struct bt_gatt_client *client,
++					uint16_t value_handle, uint16_t offset,
++					uint16_t max_len,
++					bt_gatt_client_read_callback_t callback,
++					void *user_data,
++					bt_gatt_client_destroy_func_t destroy)
++{
++	return read_long_value(client, value_handle, offset, max_len,
++					callback, user_data, destroy);
++}
++
+ unsigned int bt_gatt_client_write_without_response(
+ 					struct bt_gatt_client *client,
+ 					uint16_t value_handle,
+
+diff --git a/src/shared/gatt-client.h b/src/shared/gatt-client.h
+--- a/src/shared/gatt-client.h
++++ b/src/shared/gatt-client.h
+@@ -79,6 +79,13 @@ unsigned int bt_gatt_client_read_long_va
+ 					bt_gatt_client_read_callback_t callback,
+ 					void *user_data,
+ 					bt_gatt_client_destroy_func_t destroy);
++unsigned int bt_gatt_client_read_long_value_max_len(
++					struct bt_gatt_client *client,
++					uint16_t value_handle, uint16_t offset,
++					uint16_t max_len,
++					bt_gatt_client_read_callback_t callback,
++					void *user_data,
++					bt_gatt_client_destroy_func_t destroy);
+ unsigned int bt_gatt_client_read_multiple(struct bt_gatt_client *client,
+ 					uint16_t *handles, uint8_t num_handles,
+ 					bt_gatt_client_read_callback_t callback,
+
+From e7570aec8daeb4f885c6335f775351717abe355a Mon Sep 17 00:00:00 2001
+From: Kyle Pepper <cochcoder@proton.me>
+Date: Wed, 25 Nov 2026 23:27:26 +0000
+Subject: [PATCH] shared/asha: Unregister set members by object
+
+bt_asha_reset() clears the HiSyncId before calling update_asha_set(),
+whose removal path finds the set by HiSyncId. The lookup then fails and
+the set keeps pointing at the reset object. bt_asha_free() cannot
+unregister it either, since the HiSyncId is still clear, so once the
+object is freed the other side of the pair follows a dangling pointer,
+for example in asha_set_send_status() when it is stopped.
+
+Find the set that holds the object by pointer and clear only the slot it
+owns. A reset or freed object that never joined a set, or was already
+removed, is now a quiet no-op instead of a "Missing ASHA set" error. An
+object that was replaced by a newer one for the same side also no longer
+removes its successor when it is released.
+
+Recreate the set queue when an attached aid starts after the last
+registered aid leaves, so registration does not lose the new set.
+
+Fixes: 1b137c4bad24 ("profiles/audio: asha: Only expose device after we have attributes")
+
+Assisted-by: OpenCode:gpt-6.1-sol
+Assisted-by: Codex:gpt-6
+
+diff --git a/src/shared/asha.c b/src/shared/asha.c
+--- a/src/shared/asha.c
++++ b/src/shared/asha.c
+@@ -51,6 +51,13 @@ static bool match_hisyncid(const void *d
+ 	return (memcmp(set->hisyncid, asha->hisyncid, 8) == 0);
+ }
+ 
++static bool match_set_member(const void *data, const void *user_data)
++{
++	const struct bt_asha_set *set = data;
++
++	return set->left == user_data || set->right == user_data;
++}
++
+ static struct bt_asha_set *find_asha_set(struct bt_asha *asha)
+ {
+ 	return queue_find(asha_devices, match_hisyncid, asha);
+@@ -83,9 +90,12 @@ static void update_asha_set(struct bt_as
+ {
+ 	struct bt_asha_set *set;
+ 
+-	set = queue_find(asha_devices, match_hisyncid, asha);
+-
+ 	if (connected) {
++		if (!asha_devices)
++			asha_devices = queue_new();
++
++		set = queue_find(asha_devices, match_hisyncid, asha);
++
+ 		if (!set) {
+ 			set = new0(struct bt_asha_set, 1);
+ 			memcpy(set->hisyncid, asha->hisyncid, 8);
+@@ -101,15 +111,24 @@ static void update_asha_set(struct bt_as
+ 			DBG("Left side registered for ASHA set");
+ 		}
+ 	} else {
++		/*
++		 * Find the set by object: the HiSyncId is cleared on reset and
++		 * a replacement for the same side shares it, so it cannot say
++		 * which slot, if any, still belongs to this object.
++		 */
++		set = queue_find(asha_devices, match_set_member, asha);
++
+ 		if (!set) {
+-			error("Missing ASHA set");
++			DBG("ASHA object not registered in a set");
+ 			return;
+ 		}
+ 
+-		if (asha->right_side && set->right) {
++		if (set->right == asha) {
+ 			set->right = NULL;
+ 			DBG("Right side unregistered for ASHA set");
+-		} else if (!asha->right_side && set->left) {
++		}
++
++		if (set->left == asha) {
+ 			set->left = NULL;
+ 			DBG("Left side unregistered for ASHA set");
+ 		}

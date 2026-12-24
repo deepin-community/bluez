@@ -1,3 +1,13 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix gatt-client long read max length and asha set unregister
+    use-after-free: add bt_gatt_client_read_long_value_max_len and reject
+    reads starting beyond the maximum length (0dcff0e5); unregister asha
+    set members by object to avoid dangling pointers on reset/free
+    (e7570aec).
+
+ -- deepin-ci-robot <packages@deepin.org>  Thu, 24 Dec 2026 11:28:24 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
