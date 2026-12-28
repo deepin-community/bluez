@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix bluetoothd abort when the GATT link drops during a read/write request by keeping the device object path in the pending operation
+
+ -- deepin-ci-robot <packages@deepin.org>  Mon, 28 Dec 2026 11:10:44 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
