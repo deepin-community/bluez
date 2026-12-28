@@ -1,0 +1,36 @@
+From 2d690b7b42edb7d7b242633f48c56d446acb804d Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@gmail.com>
+Date: Tue, 24 Nov 2026 16:09:21 +0100
+Subject: [PATCH] bap: Don't leak the io of a PA sync that failed
+
+The kernel reports a PA sync that times out twice.
+iso_pa_sync_confirm_cb() replaced data->io_id for the second io, so the
+watch of the first one stayed, holding the last reference of its io and
+keeping the failed sync in the kernel. Where PA syncs are BIS
+connections on BIG 0, a broadcast source on BIG 0 then fails to bind
+with EADDRINUSE until bluetoothd restarts.
+
+Remove the previous watch, which also closes its io.
+
+Fixes: 2748c60a2c6b ("bap: Wait for BIG Info report event before creating streams")
+Assisted-by: Claude:claude-opus-5-5
+
+diff --git a/profiles/audio/bap.c b/profiles/audio/bap.c
+index 98ef26997..9a456f45b 100644
+--- a/profiles/audio/bap.c
++++ b/profiles/audio/bap.c
+@@ -1912,6 +1912,13 @@ static void iso_pa_sync_confirm_cb(GIOChannel *io, void *user_data)
+ 	 * encryption flag is also available.
+ 	 */
+ 	DBG("PA Sync done");
++
++	/* A failed PA sync is reported twice. Dropping the previous watch also
++	 * closes its io, as the watch holds the last reference.
++	 */
++	if (data->io_id)
++		g_source_remove(data->io_id);
++
+ 	data->io_id = g_io_add_watch(io, G_IO_OUT, big_info_report_cb,
+ 								user_data);
+ }
+
