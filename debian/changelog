@@ -1,3 +1,11 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Backport audio fix: complete a connecting service with -EAGAIN when its
+    stream goes back to idle, so Device1.Connect() does not hang until
+    br-connection-busy and the policy plugin can retry the connection.
+
+ -- deepin-ci-robot <packages@deepin.org>  Mon, 28 Dec 2026 11:09:03 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
