@@ -1,0 +1,66 @@
+From 5a8343814dedb1f697e28237aa4e90b6e2e90ed1 Mon Sep 17 00:00:00 2001
+From: dean <pqzmggg@gmail.com>
+Date: Fri, 18 Dec 2026 18:08:59 +0900
+Subject: [PATCH] device: Don't remove storage of merged duplicate
+
+A device first discovered over BR/EDR and then over LE with a resolvable
+private address has two device objects until its IRK is distributed and
+new_irk_callback() merges them. The merge does not free the duplicate:
+it keeps its BR/EDR link and, when it is temporary, its disappear timer.
+
+When the temporary duplicate is removed, by that timer or when discovery
+stops, btd_adapter_remove_device() removes it with remove_stored set,
+and device_remove_stored() deletes the storage directory and the cache
+entries of its address. That is the identity address of the merged
+object, so the keys of the bond just created are deleted. Nothing tells
+the kernel, which keeps using the keys until bluetoothd restarts; after
+that the device is no longer paired.
+
+This happens when pairing a dual-mode phone that advertises with an RPA
+while GNOME Settings runs BR/EDR inquiry and LE scanning together. With
+current master the duplicate was removed 21 seconds after the merge,
+the info file was left without LinkKey, LongTermKey and
+IdentityResolvingKey, and after a restart no keys were loaded for the
+phone and it was no longer paired. With this change the keys stay and
+the phone reconnects after a restart.
+
+Mark the duplicate as merged and leave the storage alone when removing
+it, since it belongs to the merged object from then on.
+
+Fixes: d9294d644930 ("core: Add support for merging duplicate device object data")
+
+diff --git a/src/device.c b/src/device.c
+index 2d385ed04..062c99011 100644
+--- a/src/device.c
++++ b/src/device.c
+@@ -245,6 +245,7 @@ struct btd_device {
+ 	GSList		*pending;		/* Pending services */
+ 	GSList		*watches;		/* List of disconnect_data */
+ 	bool		temporary;
++	bool		merged;			/* Merged into another object */
+ 	bool		connectable;
+ 	bool		cable_pairing;
+ 	unsigned int	disconn_timer;
+@@ -5542,6 +5543,12 @@ void device_merge_duplicate(struct btd_device *dev, struct btd_device *dup)
+ 	dev->vendor = dup->vendor;
+ 	dev->product = dup->product;
+ 	dev->version = dup->version;
++
++	/* The storage and the keys are keyed on the identity address that
++	 * dup shares with dev, and belong to dev from now on, so removing
++	 * dup must leave them alone.
++	 */
++	dup->merged = true;
+ }
+ 
+ uint32_t btd_device_get_class(struct btd_device *device)
+@@ -5731,7 +5738,7 @@ void device_remove(struct btd_device *device, gboolean remove_stored)
+ 			store_device_info_cb(device);
+ 	}
+ 
+-	if (remove_stored)
++	if (remove_stored && !device->merged)
+ 		device_remove_stored(device);
+ 
+ 	btd_device_unref(device);
+
