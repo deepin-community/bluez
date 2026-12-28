@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * device: Don't remove storage of merged duplicate device (fixes key loss after BR/EDR+LE RPA merge)
+
+ -- deepin-ci-robot <packages@deepin.org>  Mon, 28 Dec 2026 11:09:20 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
