@@ -1,0 +1,74 @@
+From 9de52c6b51c48c97215b83f216e20e73fd38a7ed Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Tue, 24 Nov 2026 16:09:19 +0100
+Subject: [PATCH] shared/bap: Remove broadcast sink PACs in bt_bap_remove_pac()
+
+bt_bap_remove_pac() looked for the PAC in the sink, source and broadcast
+source lists only, so a broadcast sink PAC stayed in broadcast_sinks
+after its endpoint was freed. When the endpoint owner goes away, like
+WirePlumber restarting, the next BIGInfo matches the stale PAC and
+bluetoothd crashes:
+
+  pac_bcast_config (endpoint=<freed>) at profiles/audio/media.c
+  pac_config () at profiles/audio/media.c
+  bap_bcast_config () at src/shared/bap.c
+  bt_bap_stream_config () at src/shared/bap.c
+  create_stream_for_bis () at profiles/audio/bap.c
+  bis_handler () at profiles/audio/bap.c
+  bt_bap_parse_base () at src/shared/bap.c
+  big_info_report_cb () at profiles/audio/bap.c
+
+Fixes: d49ea14f70da ("shared/bap: Add support for BAP broadcast sink")
+Assisted-by: Claude:claude-opus-5-5
+
+diff --git a/src/shared/bap.c b/src/shared/bap.c
+index e17e9cb60..f35a2b0a2 100644
+--- a/src/shared/bap.c
++++ b/src/shared/bap.c
+@@ -4865,6 +4865,9 @@ bool bt_bap_remove_pac(struct bt_bap_pac *pac)
+ 	if (queue_remove_if(pac->bdb->broadcast_sources, NULL, pac))
+ 		goto found;
+ 
++	if (queue_remove_if(pac->bdb->broadcast_sinks, NULL, pac))
++		goto found;
++
+ 	return false;
+ 
+ found:
+
+From a50541f3bb5b2998911187c535623926ca5f5f46 Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Sun, 22 Nov 2026 11:38:51 +0100
+Subject: [PATCH] avdtp: Fix error parsing from failed delay report request
+
+A Delay Report Reject carries only the Error Code, as the one
+avdtp_delayreport_cmd() sends does, but avdtp_parse_rej() parsed it
+with stream_rej_to_err(), which wants an ACP SEID before the Error
+Code. The 1 byte reject failed its size check, avdtp_parse_rej()
+returned FALSE, and session_cb() treated that as a broken signalling
+channel: connection_lost() released every stream of the session and
+A2DP disconnected, only because the remote refused a delay report.
+
+A remote rejects one, for example, when it crosses a Close of the
+stream (BAD_ACP_SEID or BAD_STATE), and bluetoothd sends one as a
+sink as soon as a stream is configured.
+
+Parse it with seid_rej_to_err(), which reads the Error Code alone.
+
+Fixes: 5f8a274881a8 ("Add support for AVDTP 1.3 Delay Reporting")
+Assisted-by: Claude:claude-opus-5-5
+
+diff --git a/profiles/audio/avdtp.c b/profiles/audio/avdtp.c
+index 5ebc0c5cc..c49ac9c0e 100644
+--- a/profiles/audio/avdtp.c
++++ b/profiles/audio/avdtp.c
+@@ -3212,7 +3212,7 @@ static gboolean avdtp_parse_rej(struct avdtp *session,
+ 					sep->user_data);
+ 		return FALSE;
+ 	case AVDTP_DELAY_REPORT:
+-		if (!stream_rej_to_err(buf, size, &err, &acp_seid))
++		if (!seid_rej_to_err(buf, size, &err))
+ 			return FALSE;
+ 		error("DELAY_REPORT request rejected: %s (%d)",
+ 				avdtp_strerror(&err), err.err.error_code);
+
