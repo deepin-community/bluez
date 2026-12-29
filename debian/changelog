@@ -1,3 +1,13 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix shared/bap to drop stale broadcast sink PACs on endpoint removal and parse Delay Report Reject with seid_rej_to_err() to avoid tearing down A2DP sessions
+  * Note: shared/gatt-client Fix init when Service Changed lacks Indicate is
+    not packaged, downstream lacks the explicit CCC API (52fdca35 not
+    backported) and notify_data_write_ccc() already selects the CCC value
+    from the characteristic properties.
+
+ -- deepin-ci-robot <packages@deepin.org>  Tue, 29 Dec 2026 10:09:14 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
