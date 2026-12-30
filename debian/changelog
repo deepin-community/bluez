@@ -1,3 +1,16 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * fix(gobex): handle EOF in read_packet as disconnection.
+    g_io_channel_read_chars() only sets the error for G_IO_STATUS_ERROR,
+    but read_packet() dereferenced it for any status other than
+    G_IO_STATUS_NORMAL, so obexd crashed when the transport reported EOF
+    without G_IO_HUP. Report EOF as a disconnection and wait for more data
+    on G_IO_STATUS_AGAIN. Upstream:
+    https://github.com/bluez/bluez/commit/85ff2fea3b6f834abd5b265e3f5a56cd66c662da
+    (Closes: https://github.com/bluez/bluez/issues/2642)
+
+ -- deepin-ci-robot <packages@deepin.org>  Wed, 30 Dec 2026 10:09:43 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
