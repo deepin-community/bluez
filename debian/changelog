@@ -1,3 +1,9 @@
+bluez (5.85-3deepin15) unstable; urgency=medium
+
+  * Fix dangling pending GATT operation after device disconnect (heap-use-after-free in gatt-database).
+
+ -- deepin-ci-robot <packages@deepin.org>  Wed, 30 Dec 2026 10:11:16 +0800
+
 bluez (5.85-3deepin14) unstable; urgency=medium
 
   * Aggregate 5 backport PRs (#125-#128, #131) into debian/patches/
