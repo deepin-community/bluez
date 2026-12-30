@@ -1,0 +1,48 @@
+From 1733603eba3f153c9af6a631a32775166904b304 Mon Sep 17 00:00:00 2001
+From: Jakob Stender Guldberg <jakob1379@gmail.com>
+Date: Mon, 21 Dec 2026 10:34:43 +0100
+Subject: [PATCH] avdtp: Fix rejected Close dropping A2DP
+
+A Close Reject carries only the Error Code, but avdtp_parse_rej() parsed
+it with stream_rej_to_err(), which wants an ACP SEID before it. The
+1 byte reject failed the size check and session_cb() dropped the whole
+session.
+
+OnePlus Buds Pro 4 often reject Close with BAD_ACP_SEID, so changing the
+codec left the headset without A2DP:
+
+  < 80 08 08
+  > 83 08 12
+  stream_rej_to_err() Too small packet for stream_rej
+  session_cb() Unable to parse reject response
+
+Parse the Error Code alone and release the stream as if the Close had
+been accepted.
+
+Fixes: 6763ebb3c231 ("Integrate A2DP work from Johan's and Luiz's GIT trees")
+Assisted-by: Claude:claude-opus-5-5
+
+diff --git a/profiles/audio/avdtp.c b/profiles/audio/avdtp.c
+index c49ac9c0e..191ae12b5 100644
+--- a/profiles/audio/avdtp.c
++++ b/profiles/audio/avdtp.c
+@@ -3192,15 +3192,12 @@ static gboolean avdtp_parse_rej(struct avdtp *session,
+ 						sep->user_data);
+ 		return TRUE;
+ 	case AVDTP_CLOSE:
+-		if (!stream_rej_to_err(buf, size, &err, &acp_seid))
++		if (!seid_rej_to_err(buf, size, &err))
+ 			return FALSE;
+ 		error("CLOSE request rejected: %s (%d)",
+ 				avdtp_strerror(&err), err.err.error_code);
+-		if (sep && sep->cfm && sep->cfm->close) {
+-			sep->cfm->close(session, sep, stream, &err,
+-					sep->user_data);
+-			stream->close_int = FALSE;
+-		}
++		if (stream)
++			return avdtp_close_resp(session, stream, buf, size);
+ 		return TRUE;
+ 	case AVDTP_ABORT:
+ 		if (!stream_rej_to_err(buf, size, &err, &acp_seid))
+
