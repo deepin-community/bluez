@@ -1,0 +1,119 @@
+From 1608f836188610aabeff5a3164169ebe0360e443 Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Sun, 22 Nov 2026 20:29:55 +0100
+Subject: [PATCH] media: Signal SupportedUUIDs when the ISO settings change
+
+Media1.SupportedUUIDs lists the LE Audio endpoints only when the
+adapter has the CIS or ISO broadcast settings, which the kernel sets
+once the controller is up. An adapter registered before that, such as
+a USB controller that finishes loading its firmware after bluetoothd
+started, first lists none, and no PropertiesChanged followed when the
+settings came on. PipeWire then registered its A2DP endpoints only, and
+the adapter had no LE Audio until PipeWire was restarted.
+
+Signal SupportedUUIDs from the media driver's settings_changed callback
+when a CIS or ISO broadcast setting changes.
+
+Fixes: f2a29899297a ("media: Check adapter CIS support to add BAP in SupportedUUIDs")
+Assisted-by: Claude:claude-opus-5-5
+
+Backport-Note: Profiles/audio/a2dp.c registers a driver settings_changed
+ callback that upstream introduced in 3a0998307834 ("adapter: Notify
+ adapter drivers of settings changes"), the direct parent of this commit.
+ The two src/adapter.[ch] hunks of that prerequisite are folded into this
+ patch so the fix is functional on 5.85; no other upstream change is
+ included.
+
+diff --git a/profiles/audio/a2dp.c b/profiles/audio/a2dp.c
+index ca0247b..42fa5fe 100644
+--- a/profiles/audio/a2dp.c
++++ b/profiles/audio/a2dp.c
+@@ -3803,6 +3803,7 @@ static struct btd_adapter_driver media_driver = {
+ 	.name		= "media",
+ 	.probe		= media_server_probe,
+ 	.remove		= media_server_remove,
++	.settings_changed	= media_settings_changed,
+ };
+ 
+ static int a2dp_init(void)
+diff --git a/profiles/audio/media.c b/profiles/audio/media.c
+index 35d4e8d..fe2bdc3 100644
+--- a/profiles/audio/media.c
++++ b/profiles/audio/media.c
+@@ -3492,6 +3492,29 @@ int media_register(struct btd_adapter *btd_adapter)
+ 	return 0;
+ }
+ 
++void media_settings_changed(struct btd_adapter *btd_adapter, uint32_t changed)
++{
++	GSList *l;
++
++	if (!(changed & (MGMT_SETTING_CIS_CENTRAL |
++				MGMT_SETTING_CIS_PERIPHERAL |
++				MGMT_SETTING_ISO_BROADCASTER |
++				MGMT_SETTING_ISO_SYNC_RECEIVER)))
++		return;
++
++	for (l = adapters; l; l = l->next) {
++		struct media_adapter *adapter = l->data;
++
++		if (adapter->btd_adapter == btd_adapter) {
++			g_dbus_emit_property_changed(btd_get_dbus_connection(),
++						adapter_get_path(btd_adapter),
++						MEDIA_INTERFACE,
++						"SupportedUUIDs");
++			return;
++		}
++	}
++}
++
+ void media_unregister(struct btd_adapter *btd_adapter)
+ {
+ 	GSList *l;
+diff --git a/profiles/audio/media.h b/profiles/audio/media.h
+index 380951f..7c6c044 100644
+--- a/profiles/audio/media.h
++++ b/profiles/audio/media.h
+@@ -16,6 +16,7 @@ typedef void (*media_endpoint_cb_t) (struct media_endpoint *endpoint,
+ 
+ int media_register(struct btd_adapter *btd_adapter);
+ void media_unregister(struct btd_adapter *btd_adapter);
++void media_settings_changed(struct btd_adapter *btd_adapter, uint32_t changed);
+ 
+ struct a2dp_sep *media_endpoint_get_sep(struct media_endpoint *endpoint);
+ const char *media_endpoint_get_uuid(struct media_endpoint *endpoint);
+diff --git a/src/adapter.c b/src/adapter.c
+index ca3defa..60b1bad 100644
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -673,6 +673,17 @@ static void settings_changed(struct btd_adapter *adapter, uint32_t settings)
+ 
+ 		trigger_pairable_timeout(adapter);
+ 	}
++
++	if (changed_mask) {
++		GSList *l;
++
++		for (l = adapter->drivers; l; l = g_slist_next(l)) {
++			struct btd_adapter_driver *driver = l->data;
++
++			if (driver->settings_changed)
++				driver->settings_changed(adapter, changed_mask);
++		}
++	}
+ }
+ 
+ static void adapter_set_power_state(struct btd_adapter *adapter, uint32_t value)
+diff --git a/src/adapter.h b/src/adapter.h
+index dd0c90d..2ee4024 100644
+--- a/src/adapter.h
++++ b/src/adapter.h
+@@ -126,6 +126,8 @@ struct btd_adapter_driver {
+ 						struct btd_device *device);
+ 	void (*device_resolved)(struct btd_adapter *adapter,
+ 						struct btd_device *device);
++	void (*settings_changed)(struct btd_adapter *adapter,
++						uint32_t changed);
+ 
+ 	/* Indicates the driver is experimental and shall only be registered
+ 	 * when experimental has been enabled (see: main.conf:Experimental).
