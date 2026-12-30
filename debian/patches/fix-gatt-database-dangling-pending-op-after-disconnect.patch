@@ -1,0 +1,104 @@
+From 462c1e9c29b571937b5808fb915ed812bba41106 Mon Sep 17 00:00:00 2001
+From: Simon Mikuda <simon.mikuda@streamunlimited.com>
+Date: Fri, 18 Dec 2026 12:00:24 +0100
+Subject: [PATCH] gatt-database: Fix dangling pending operation after
+ disconnect
+
+When the device disconnects, a pending operation forgets its
+owner_queue but stays in it. Once the application replies the operation
+is freed, and the queue is left with a dangling pointer.
+bluetoothd built with --enable-asan reports:
+
+  ERROR: AddressSanitizer: heap-use-after-free
+    #0 cancel_pending_read src/gatt-database.c:459
+    #1 queue_remove_all src/shared/queue.c:341
+    #2 queue_destroy src/shared/queue.c:60
+    #3 chrc_free src/gatt-database.c:491
+  freed by thread T0 here:
+    #0 free
+    #1 method_call_reply gdbus/client.c:1078
+
+To reproduce, on the server, in bluetoothctl:
+
+  gatt.register-service 0x1234
+  yes
+  gatt.register-characteristic 0x2a3d read,authorize
+  0x01
+  gatt.register-application
+  advertise on
+
+On the client, in bluetoothctl:
+
+  connect <server>
+  gatt.select-attribute 2a3d
+  gatt.read
+  disconnect
+
+On the server, in bluetoothctl, within 5 seconds of the read, answer the
+authorization prompt and unregister:
+
+  yes
+  gatt.unregister-application
+
+Remove the operation from the queue on disconnect. A write queued behind
+AcquireWrite has no call of its own whose reply would free it, so free
+it then.
+
+Fixes: 838c0dc7641e ("gatt: Fix not cleaning up when disconnected")
+Assisted-by: Claude:claude-opus-5-5
+
+Downstream adaptation (5.85-3deepin14):
+  The chrc->pending_calls queue introduced by 6bdfa7da ("gatt-database:
+  Fix use-after-free after a failed AcquireWrite") is not present in
+  this baseline, where flush_pending_write() issues WriteValue directly.
+  Keep the same meaning of the queued flag by clearing op->queued before
+  WriteValue is issued, so a flushed write is not freed twice when its
+  own reply arrives.
+
+diff --git a/src/gatt-database.c b/src/gatt-database.c
+--- a/src/gatt-database.c
++++ b/src/gatt-database.c
+@@ -163,6 +163,7 @@ struct pending_op {
+ 	struct iovec data;
+ 	bool is_characteristic;
+ 	bool prep_authorize;
++	bool queued;	/* Waits for AcquireWrite without a call of its own */
+ };
+ 
+ struct notify {
+@@ -1003,6 +1004,13 @@ static void pending_disconnect_cb(int err, void *user_data)
+ {
+ 	struct pending_op *op = user_data;
+ 
++	/* No reply will free a write queued behind AcquireWrite */
++	if (op->queued) {
++		pending_op_free(op);
++		return;
++	}
++
++	queue_remove(op->owner_queue, op);
+ 	op->owner_queue = NULL;
+ }
+ 
+@@ -2569,6 +2577,9 @@ static void flush_pending_write(void *data, void *user_data)
+ 	GDBusProxy *proxy = user_data;
+ 	struct pending_op *op = data;
+ 
++	/* WriteValue is issued below, so it no longer waits for AcquireWrite */
++	op->queued = false;
++
+ 	if (g_dbus_proxy_method_call(proxy, "WriteValue", write_setup_cb,
+ 					write_reply_cb,
+ 					op, pending_op_free) == TRUE)
+@@ -2854,8 +2865,10 @@ static struct pending_op *acquire_write(struct external_chrc *chrc,
+ 	op = pending_write_new(att, chrc->pending_writes, attrib, id, value,
+ 				len, 0, false, false);
+ 
+-	if (acquiring)
++	if (acquiring) {
++		op->queued = true;
+ 		return op;
++	}
+ 
+ 	if (g_dbus_proxy_method_call(chrc->proxy, "AcquireWrite",
+ 					acquire_write_setup,
