@@ -1,0 +1,47 @@
+From 85ff2fea3b6f834abd5b265e3f5a56cd66c662da Mon Sep 17 00:00:00 2001
+From: Aleksandr Makunin <aleksandr@makunin.com>
+Date: Tue, 29 Dec 2026 05:01:06 +0000
+Subject: [PATCH] gobex: Fix crash on EOF in read_packet
+
+g_io_channel_read_chars() only sets the error for G_IO_STATUS_ERROR, but
+read_packet() dereferences it for any status other than
+G_IO_STATUS_NORMAL, so obexd crashes if the transport reports EOF
+without G_IO_HUP. The crash was seen right after the DISCONNECT response
+from an iPhone:
+
+  read_packet (err=0x7ffd77380398) at gobex/gobex.c:1312
+      read_err = 0x0
+      rbytes = 0
+  incoming_data () at gobex/gobex.c:1364
+
+Report EOF as a disconnection, as done for G_IO_HUP, and wait for more
+data on G_IO_STATUS_AGAIN.
+
+Fixes: a14e52b4712a ("gobex: Add packet transport support")
+Closes: https://github.com/bluez/bluez/issues/2642
+Assisted-by: Claude:claude-opus-5-6
+
+diff --git a/gobex/gobex.c b/gobex/gobex.c
+index f0ad5ea32..6b1a4a064 100644
+--- a/gobex/gobex.c
++++ b/gobex/gobex.c
+@@ -1318,7 +1318,17 @@ static gboolean read_packet(GObex *obex, GError **err)
+ 
+ 	status = g_io_channel_read_chars(io, (char *) obex->rx_buf,
+ 					obex->rx_mtu, &rbytes, &read_err);
+-	if (status != G_IO_STATUS_NORMAL) {
++	switch (status) {
++	case G_IO_STATUS_NORMAL:
++		break;
++	case G_IO_STATUS_AGAIN:
++		return TRUE;
++	case G_IO_STATUS_EOF:
++		g_set_error(err, G_OBEX_ERROR, G_OBEX_ERROR_DISCONNECTED,
++					"Transport got disconnected");
++		goto fail;
++	case G_IO_STATUS_ERROR:
++	default:
+ 		g_set_error(err, G_OBEX_ERROR, G_OBEX_ERROR_PARSE_ERROR,
+ 				"Unable to read data: %s", read_err->message);
+ 		g_error_free(read_err);
+
