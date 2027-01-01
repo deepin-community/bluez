@@ -1,0 +1,337 @@
+From 008e3d5453331714c10da3b620c95aec6a6af7e2 Mon Sep 17 00:00:00 2001
+From: Jason Lewis <jason@dickson.st>
+Date: Sat, 26 Dec 2026 14:42:33 +1100
+Subject: [PATCH] shared/ad: Fix regression in pattern matching
+
+Without controller offload, advertisement monitor patterns for names and
+service UUIDs never match, and patterns for service data only match if
+the UUID is left out. A client that needs those has to keep a discovery
+running instead of scanning passively.
+
+They all matched until commit bc2ab4ba3c61 ("shared/ad: Make use of
+util_iov_pull_* to parse data"), which moved these fields out of the
+queue that patterns are matched against. Commit b0656c2cf14d ("Pattern
+match on service- and manufacturer data") only restored part of it.
+
+Match the patterns against the received data, field by field, instead of
+against the parsed struct bt_ad. A pattern is defined as a type, an
+offset and the bytes expected there, which is also how it is passed to
+controllers that support offloading. The parsed data can't fully answer
+that, since it doesn't keep whether a name was shortened or a UUID list
+incomplete, and handling each type separately is how they got to behave
+differently.
+
+Adverts that are empty, or that bt_ad_new_with_data() rejects, now have
+to match a monitor as well. They were previously let through.
+
+Fixes: bc2ab4ba3c61 ("shared/ad: Make use of util_iov_pull_* to parse data")
+Fixes: b0656c2cf14d ("Pattern match on service- and manufacturer data")
+Closes: https://github.com/bluez/bluez/issues/901
+Closes: https://github.com/bluez/bluez/issues/1176
+Closes: https://github.com/bluez/bluez/issues/2110
+Assisted-by: Claude:claude-opus-5-6
+
+diff --git a/src/adapter.c b/src/adapter.c
+index b1ce32523..d3057ea8b 100644
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -7768,7 +7768,6 @@ void btd_adapter_device_found(struct btd_adapter *adapter,
+ 					bool monitoring)
+ {
+ 	struct btd_device *dev;
+-	struct bt_ad *ad = NULL;
+ 	struct eir_data eir_data;
+ 	bool name_known, discoverable;
+ 	char addr[18];
+@@ -7790,18 +7789,13 @@ void btd_adapter_device_found(struct btd_adapter *adapter,
+ 	if (!btd_adv_monitor_offload_enabled(adapter->adv_monitor_manager) ||
+ 				(MGMT_VERSION(mgmt_version, mgmt_revision) <
+ 							MGMT_VERSION(1, 22))) {
+-		if (bdaddr_type != BDADDR_BREDR)
+-			ad = bt_ad_new_with_data(data_len, data);
+-
+ 		/* During the background scanning, update the device only when
+ 		 * the data match at least one Adv monitor
+ 		 */
+-		if (ad) {
++		if (bdaddr_type != BDADDR_BREDR) {
+ 			matched_monitors = btd_adv_monitor_content_filter(
+ 						adapter->adv_monitor_manager,
+-						ad);
+-			bt_ad_unref(ad);
+-			ad = NULL;
++						data, data_len);
+ 			monitoring = matched_monitors ? true : false;
+ 		}
+ 	}
+diff --git a/src/adv_monitor.c b/src/adv_monitor.c
+index c7de01f72..e3563837d 100644
+--- a/src/adv_monitor.c
++++ b/src/adv_monitor.c
+@@ -166,7 +166,8 @@ struct app_match_data {
+ };
+ 
+ struct adv_content_filter_info {
+-	struct bt_ad *ad;
++	const uint8_t *data;
++	size_t len;
+ 	struct queue *matched_monitors;	/* List of matched monitors */
+ };
+ 
+@@ -1876,7 +1877,7 @@ static void adv_match_per_monitor(void *data, void *user_data)
+ 
+ 	patterns = monitor->merged_pattern->patterns;
+ 	if (monitor->merged_pattern->type == MONITOR_TYPE_OR_PATTERNS &&
+-				bt_ad_pattern_match(info->ad, patterns)) {
++			bt_ad_pattern_match(info->data, info->len, patterns)) {
+ 		goto matched;
+ 	}
+ 
+@@ -1909,14 +1910,15 @@ static void adv_match_per_app(void *data, void *user_data)
+  */
+ struct queue *btd_adv_monitor_content_filter(
+ 				struct btd_adv_monitor_manager *manager,
+-				struct bt_ad *ad)
++				const uint8_t *data, size_t len)
+ {
+ 	struct adv_content_filter_info info;
+ 
+-	if (!manager || !ad)
++	if (!manager || !data)
+ 		return NULL;
+ 
+-	info.ad = ad;
++	info.data = data;
++	info.len = len;
+ 	info.matched_monitors = NULL;
+ 
+ 	queue_foreach(manager->apps, adv_match_per_app, &info);
+diff --git a/src/adv_monitor.h b/src/adv_monitor.h
+index c6bb8a68a..1dfe77b57 100644
+--- a/src/adv_monitor.h
++++ b/src/adv_monitor.h
+@@ -31,7 +31,7 @@ bool btd_adv_monitor_offload_enabled(struct btd_adv_monitor_manager *manager);
+ 
+ struct queue *btd_adv_monitor_content_filter(
+ 				struct btd_adv_monitor_manager *manager,
+-				struct bt_ad *ad);
++				const uint8_t *data, size_t len);
+ 
+ void btd_adv_monitor_notify_monitors(struct btd_adv_monitor_manager *manager,
+ 					struct btd_device *device, int8_t rssi,
+diff --git a/src/shared/ad.c b/src/shared/ad.c
+index c772d4b51..2bca85658 100644
+--- a/src/shared/ad.c
++++ b/src/shared/ad.c
+@@ -37,10 +37,10 @@ struct bt_ad {
+ 	struct queue *data;
+ };
+ 
+-struct pattern_match_info {
+-	struct bt_ad *ad;
+-	struct bt_ad_pattern *current_pattern;
+-	struct bt_ad_pattern *matched_pattern;
++struct ad_field {
++	uint8_t type;
++	uint8_t len;
++	const uint8_t *data;
+ };
+ 
+ struct bt_ad *bt_ad_new(void)
+@@ -1322,156 +1322,48 @@ struct bt_ad_pattern *bt_ad_pattern_new(uint8_t type, size_t offset, size_t len,
+ 	return pattern;
+ }
+ 
+-static bool match_manufacturer(const void *data, const void *user_data)
++static bool pattern_match_field(const void *data, const void *match_data)
+ {
+-	const struct bt_ad_manufacturer_data *manufacturer_data = data;
+-	const struct pattern_match_info *info = user_data;
+-	const struct bt_ad_pattern *pattern;
+-	uint8_t all_data[BT_EA_MAX_DATA_LEN];
+-
+-	if (!manufacturer_data || !info)
+-		return false;
+-
+-	if (info->matched_pattern)
+-		return false;
+-
+-	pattern = info->current_pattern;
++	const struct bt_ad_pattern *pattern = data;
++	const struct ad_field *field = match_data;
+ 
+-	if (!pattern || pattern->type != BT_AD_MANUFACTURER_DATA)
++	if (pattern->type != field->type)
+ 		return false;
+ 
+-	/* Take the manufacturer ID into account */
+-	if (manufacturer_data->len + 2 < pattern->offset + pattern->len)
++	if (field->len < pattern->offset + pattern->len)
+ 		return false;
+ 
+-	memcpy(&all_data[0], &manufacturer_data->manufacturer_id, 2);
+-	memcpy(&all_data[2], manufacturer_data->data, manufacturer_data->len);
+-
+-	if (!memcmp(all_data + pattern->offset, pattern->data,
+-							pattern->len)) {
+-		return true;
+-	}
+-
+-	return false;
++	return !memcmp(field->data + pattern->offset, pattern->data,
++								pattern->len);
+ }
+ 
+-static bool match_service(const void *data, const void *user_data)
+-{
+-	const struct bt_ad_service_data *service_data = data;
+-	const struct pattern_match_info *info = user_data;
+-	const struct bt_ad_pattern *pattern;
+-
+-	if (!service_data || !info)
+-		return false;
+-
+-	if (info->matched_pattern)
+-		return false;
+-
+-	pattern = info->current_pattern;
+-
+-	if (!pattern)
+-		return false;
+-
+-	switch (pattern->type) {
+-	case BT_AD_SERVICE_DATA16:
+-	case BT_AD_SERVICE_DATA32:
+-	case BT_AD_SERVICE_DATA128:
+-		break;
+-	default:
+-		return false;
+-	}
+-
+-	if (service_data->len < pattern->offset + pattern->len)
+-		return false;
+-
+-	if (!memcmp(service_data->data + pattern->offset, pattern->data,
+-							pattern->len)) {
+-		return true;
+-	}
+-
+-	return false;
+-}
+-
+-static bool match_ad_data(const void *data, const void *user_data)
+-{
+-	const struct bt_ad_data *ad_data = data;
+-	const struct pattern_match_info *info = user_data;
+-	const struct bt_ad_pattern *pattern;
+-
+-	if (!ad_data || !info)
+-		return false;
+-
+-	if (info->matched_pattern)
+-		return false;
+-
+-	pattern = info->current_pattern;
+-
+-	if (!pattern || ad_data->type != pattern->type)
+-		return false;
+-
+-	if (ad_data->len < pattern->offset + pattern->len)
+-		return false;
+-
+-	if (!memcmp(ad_data->data + pattern->offset, pattern->data,
+-								pattern->len)) {
+-		return true;
+-	}
+-
+-	return false;
+-}
+-
+-static void pattern_match(void *data, void *user_data)
++struct bt_ad_pattern *bt_ad_pattern_match(const uint8_t *data, size_t len,
++							struct queue *patterns)
+ {
+-	struct bt_ad_pattern *pattern = data;
+-	struct pattern_match_info *info = user_data;
+-	struct bt_ad *ad;
+-	void *matched = NULL;
++	struct iovec iov = {
++		.iov_base = (void *) data,
++		.iov_len = len,
++	};
++	uint8_t elen;
+ 
+-	if (!pattern || !info)
+-		return;
++	if (!data)
++		return NULL;
+ 
+-	if (info->matched_pattern)
+-		return;
++	while (util_iov_pull_u8(&iov, &elen)) {
++		struct bt_ad_pattern *pattern;
++		struct ad_field field;
+ 
+-	info->current_pattern = pattern;
+-	ad = info->ad;
++		if (elen == 0 || elen > iov.iov_len)
++			break;
+ 
+-	if (!ad)
+-		return;
++		util_iov_pull_u8(&iov, &field.type);
++		field.len = elen - 1;
++		field.data = util_iov_pull_mem(&iov, field.len);
+ 
+-	switch (pattern->type) {
+-	case BT_AD_MANUFACTURER_DATA:
+-		matched = queue_find(ad->manufacturer_data, match_manufacturer,
+-				user_data);
+-		break;
+-	case BT_AD_SERVICE_DATA16:
+-	case BT_AD_SERVICE_DATA32:
+-	case BT_AD_SERVICE_DATA128:
+-		matched = queue_find(ad->service_data, match_service,
+-				user_data);
+-		break;
+-	default:
+-		matched = queue_find(ad->data, match_ad_data, user_data);
+-		break;
++		pattern = queue_find(patterns, pattern_match_field, &field);
++		if (pattern)
++			return pattern;
+ 	}
+ 
+-	if (matched)
+-		info->matched_pattern = info->current_pattern;
+-}
+-
+-struct bt_ad_pattern *bt_ad_pattern_match(struct bt_ad *ad,
+-							struct queue *patterns)
+-{
+-	struct pattern_match_info info;
+-
+-	if (!ad || queue_isempty(patterns))
+-		return NULL;
+-
+-	info.ad = ad;
+-	info.matched_pattern = NULL;
+-	info.current_pattern = NULL;
+-
+-	queue_foreach(patterns, pattern_match, &info);
+-
+-	return info.matched_pattern;
++	return NULL;
+ }
+diff --git a/src/shared/ad.h b/src/shared/ad.h
+index 71be8727b..12010b8b1 100644
+--- a/src/shared/ad.h
++++ b/src/shared/ad.h
+@@ -188,5 +188,5 @@ int8_t bt_ad_get_tx_power(struct bt_ad *ad);
+ struct bt_ad_pattern *bt_ad_pattern_new(uint8_t type, size_t offset,
+ 					size_t len, const uint8_t *data);
+ 
+-struct bt_ad_pattern *bt_ad_pattern_match(struct bt_ad *ad,
++struct bt_ad_pattern *bt_ad_pattern_match(const uint8_t *data, size_t len,
+ 							struct queue *patterns);
+
